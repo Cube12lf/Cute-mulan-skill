@@ -64,6 +64,8 @@ description: 从零构建一个 Windows 桌面 AI 陪伴桌宠（Python + Tkinte
 11. **给糖/正向反馈做进经济系统**：主动给糖、反喂、图鉴收集、稀有度加权、里程碑解锁——陪伴感来自可积累的小心意。
 12. **窗口标题识别的盲区**：前台是桌宠自己的对话框时，"看屏幕"读到的是自己——加自我识别守卫，诚实回一句"你正看着我呢"。
 13. **绿色版开机自启挪目录失效**：用户把解压文件夹移到别的盘后，旧注册表路径直接悬空。修法：以 `HKCU\...\Run` 为真相源，启动时若该值已存在且与当前 `exe`/静默 `vbs` 路径不一致，自动原地重写校准；写入失败（如杀软/组策略拦截）必须弹窗报错，绝不静默吞掉。
+14. **打游戏时键盘映射不显示按键（64位 Raw Input + UIPI 自动提权）**：① 仅靠 `GetAsyncKeyState(vk)` 在守望先锋/FPS 等游戏置顶时易漏检或失效，必须叠加官方 Win32 **Raw Input (`RegisterRawInputDevices` + `RIDEV_INPUTSINK` 后台硬件监听，零全局钩子、反作弊安全)** 与 `GetAsyncKeyState`（同时检 `0x8000` 和 `0x0001`）双源融合——**且必须显式声明 `GetModuleHandleW.restype = wintypes.HMODULE` / `RegisterClassExW` / `GetMessageW` 64 位签名**，否则 PyInstaller 64 位 exe 中句柄高位被截断会静默失效；② 管理员运行的游戏仍受 Windows UIPI 隔离——提供可选「开启映射时自动请求管理员权限」与 `ShellExecuteW("runas")` 重启并携带 `--open-kb-overlay` 自动恢复面板；③ 悬浮键鼠板顶栏必须先 `pack(side="right")` 全部控制按钮再用 `hbar.winfo_reqwidth()` 兜底窗口宽度，避免窄预设下把「风格切换 / 尺寸 / 透明度」按钮挤出视野。
+15. **任务栏右下角「^」系统托盘图标（纯 Win32 `Shell_NotifyIconW`）**：打游戏找不到小人导致关闭困难——用纯 `ctypes` 在隐藏顶层窗口注册 `Shell_NotifyIconW`（动态跟随古今形态 `.ico`，监听 `TaskbarCreated` 防 Explorer 重启丢图标），左键呼唤小人归位最前，右键弹原生 `TrackPopupMenuEx` 随时开关映键、管理员重启或一键退出；退出时必须 `NIM_DELETE` 清图标。
 
 ## 陪伴体验层设计（第二轮实装；机制通用，示例为沐岚的「糖」皮肤）
 
@@ -183,6 +185,26 @@ description: 从零构建一个 Windows 桌面 AI 陪伴桌宠（Python + Tkinte
   - 源码运行：优先写 `wscript.exe "<abs_silent_vbs>"`（无黑框且自带旧实例清理），退回 `"<pythonw.exe>" "<main.py>"`。
 - **路径自愈 + 真相源同步**：每次启动先读注册表——若存在但路径与当前位置不同（用户移动了绿色版目录），立即静默重写为当前路径；并用注册表真实存在性同步 `config["auto_start_on_boot"]`，避免用户在任务管理器删掉启动项后界面开关仍显示"已开启"。
 - **入口与错误可见**：在设置面板与右键系统子菜单同步提供勾选开关（文案说行为：「开机自动唤醒（随 Windows 启动）」）；写入/删除注册表被安全软件拦截时 `messagebox.showerror` 弹出真实原因并回滚开关状态。
+
+### 键鼠映射防游戏屏蔽 + 显眼提权入口（v2.4~v2.5 实测坑）
+
+- **64 位 Raw Input 句柄截断坑**：`Win32RawInputListener`（`RIDEV_INPUTSINK`）在 64 位 PyInstaller `.exe` 中必须显式声明 `GetModuleHandleW.restype = wintypes.HMODULE` 以及 `RegisterClassExW` / `GetMessageW` / `TranslateMessage` / `DispatchMessageW` 签名，否则 `hInstance` 被 32 位截断导致后台消息窗偶发注册失败。与 `GetAsyncKeyState`（含 `0x0001` 防短按漏检 + `VK_SHIFT/CTRL/ALT` 泛化回退）双源融合。
+- **悬浮板顶栏防截断**：顶栏右侧控制按钮（`×` / 穿透 / 选键 / 透明度 / 尺寸 / 风格）必须**先于左侧标题 `pack(side="right")`**，并用 `max(tot_w, hbar.winfo_reqwidth() + padding)` 保底窗口宽度，防止小尺寸模式裁切按钮。
+- **管理员提权入口必须明显（不能藏在滚动区最底）**：高权限游戏（守望先锋/原神/永劫/无畏契约等）受 Windows UIPI 限制会拦截普通权限进程输入，必须在用户第一眼可见的 4 处放入口：
+  1. **悬浮键鼠投映面板底部**：未提权时显示暖金可点击条「`🛡️ 游戏内按键不亮？点此以管理员权限重启 ▶`」（带 `✕` 可临时收起，已提权自动隐藏）；悬浮板右键菜单同步提供。
+  2. **键盘总控面板最顶部**：置于主开关上方（无需滚动即可看见），配暖金卡片 + 大号提权按钮 + 同卡内「开启键鼠映射时自动请求管理员权限（默认关闭）」开关；已提权切换为绿色状态条。
+  3. **桌宠右键 → 键盘映射子菜单**；
+  4. **系统托盘右键菜单**。
+- **提权自动续接**：调用 `ShellExecuteW("runas")` 发起 UAC 重启时透传 `--open-kb-overlay` / `--open-kb-mode`，新进程启动后自动拉起用户刚才要开的映射面板，免去重启后二次手动打开。
+- **Tk Canvas 滚动区 `pack` + `wraplength` 死循环坑**：滚动帧内同行放左侧长文 `Label(expand=True)` 与右侧 `Button(side="right")` 时，**必须先 `pack` 右侧按钮、再 `pack` 左侧文本**，给 `Label` 设合理初始 `wraplength`（绝不留 `0`），且 `<Configure>` 回调内用 `_last_bw` 防抖（宽度变化 `< 2px` 直接 return），否则未提权分支会在 `update_idletasks()` 里陷入布局死循环卡死。
+
+### 任务栏右下角 `^` 系统托盘图标（纯 Win32 零依赖）
+
+- **纯 stdlib 实现**：用 `Shell_NotifyIconW`（`NIM_ADD` / `NIM_MODIFY` / `NIM_DELETE`）+ 独立隐藏消息窗线程 + `TrackPopupMenuEx` 原生菜单，不引入 `pystray` 等第三方包。
+- **解决游戏遮挡找不到桌宠**：
+  - **左键单击**：一键唤回桌宠到当前工作区可见位置并置顶；
+  - **右键菜单**：提供唤回、对话、开关键鼠投映、同步敲键、管理员重启（或已提权状态）、离开趴伏、设置、一键退出。
+- **健壮性细节**：监听 `RegisterWindowMessageW("TaskbarCreated")` 在资源管理器重启后自动补回图标；形态切换同步 `NIM_MODIFY` 更新 `.ico` 与悬停提示；退出时必须调用 `NIM_DELETE` 清理图标防止托盘残影。
 
 ### 文案原则（通用）
 
